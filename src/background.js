@@ -32,6 +32,32 @@ const MDM_KEYS = [
 
 let runtimeEndpointBase = ASQAV_ENDPOINT_BASE;
 
+// Startup managed-policy run; config reads await it before using settings
+
+let managedPolicyReady = Promise.resolve({ ran: false });
+
+// Return true only for absolute https endpoint URLs
+function isHttpsEndpoint(value) {
+  if (typeof value !== "string") return false;
+  try {
+    return new URL(value).protocol === "https:";
+  } catch (_err) {
+    return false;
+  }
+}
+
+// Serialize queue read-modify-write operations on one promise chain
+
+let queueChain = Promise.resolve();
+function withQueueLock(fn) {
+  const run = queueChain.then(fn, fn);
+  queueChain = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
 // Keep the host seed available during service-worker cold starts
 
 const AI_DOMAIN_SEED = [
@@ -147,10 +173,19 @@ async function buildReceiptBody(ctx) {
 
 // Read the key and agent ID; return null when either is absent
 async function loadConfig() {
+  await managedPolicyReady;
   if (!globalThis.chrome || !chrome.storage || !chrome.storage.local) {
     return null;
   }
-  const { agentId } = await chrome.storage.local.get(["agentId"]);
+  const { agentId, apiEndpoint } = await chrome.storage.local.get([
+    "agentId",
+    "apiEndpoint",
+  ]);
+  if (isHttpsEndpoint(apiEndpoint)) {
+    runtimeEndpointBase = apiEndpoint;
+  } else if (apiEndpoint) {
+    runtimeEndpointBase = ASQAV_ENDPOINT_BASE;
+  }
   let apiKey;
   if (chrome.storage.session && chrome.storage.session.get) {
     const sessionPart = await chrome.storage.session.get(["apiKey"]);
@@ -190,8 +225,13 @@ async function getProfileEmail() {
   return "";
 }
 
-// Append a failed receipt and account for queue and archive overflow
+// Append a failed receipt under the queue lock
 async function enqueuePending(entry, deps = {}) {
+  return withQueueLock(() => enqueuePendingLocked(entry, deps));
+}
+
+// Append a failed receipt and account for queue and archive overflow
+async function enqueuePendingLocked(entry, deps = {}) {
   if (!globalThis.chrome || !chrome.storage || !chrome.storage.local) return;
   const fields = await chrome.storage.local.get([
     PENDING_QUEUE_KEY,
@@ -439,8 +479,13 @@ async function emitReceipt(navEvent, deps = {}) {
   }
 }
 
-// Retry the pending snapshot and retain entries that still fail
+// Retry the pending queue under the queue lock
 async function drainPending(deps = {}) {
+  return withQueueLock(() => drainPendingLocked(deps));
+}
+
+// Retry the pending snapshot and retain entries that still fail
+async function drainPendingLocked(deps = {}) {
   const pending = await getPending();
   if (pending.length === 0) {
     return { attempted: 0, succeeded: 0, remaining: 0 };
@@ -492,7 +537,7 @@ async function drainPending(deps = {}) {
   };
 }
 
-// Apply managed key and endpoint settings, then request host permissions
+// Apply managed key and endpoint settings
 async function applyManagedPolicy(deps = {}) {
   if (
     !globalThis.chrome ||
@@ -512,7 +557,7 @@ async function applyManagedPolicy(deps = {}) {
     return { ran: false };
   }
 
-  // Store the managed key and endpoint before requesting permissions
+  // Store the managed key and endpoint
 
   if (chrome.storage.session && chrome.storage.session.set && policy.mdmApiKey) {
     try {
@@ -521,8 +566,10 @@ async function applyManagedPolicy(deps = {}) {
       // best-effort
     }
   }
-  if (policy.mdmApiEndpoint && typeof policy.mdmApiEndpoint === "string") {
+  let endpointOverridden = false;
+  if (isHttpsEndpoint(policy.mdmApiEndpoint)) {
     runtimeEndpointBase = policy.mdmApiEndpoint;
+    endpointOverridden = true;
     try {
       await chrome.storage.local.set({
         apiEndpoint: policy.mdmApiEndpoint,
@@ -537,35 +584,14 @@ async function applyManagedPolicy(deps = {}) {
     // best-effort
   }
 
-  // Request host access; managed settings do not establish a grant
-
   const hosts = Array.isArray(policy.mdmManagedHosts)
     ? policy.mdmManagedHosts
     : AI_DOMAIN_SEED.map((h) => "https://" + h + "/*");
-  let granted = false;
-  let hostsRequested = hosts.length;
-  if (chrome.permissions && chrome.permissions.request) {
-    try {
-      const requestImpl =
-        deps.permissionsRequestImpl ||
-        ((perms) =>
-          new Promise((resolve) => {
-            try {
-              chrome.permissions.request(perms, (ok) => resolve(Boolean(ok)));
-            } catch (_err) {
-              resolve(false);
-            }
-          }));
-      granted = await requestImpl({ origins: hosts });
-    } catch (_err) {
-      granted = false;
-    }
-  }
   return {
     ran: true,
-    granted,
-    hostsRequested,
-    endpointOverridden: Boolean(policy.mdmApiEndpoint),
+    granted: false,
+    hostsRequested: hosts.length,
+    endpointOverridden,
   };
 }
 
@@ -573,14 +599,10 @@ async function applyManagedPolicy(deps = {}) {
 function registerManagedPolicyHooks() {
   if (!globalThis.chrome || !chrome.runtime) return;
   if (chrome.runtime.onInstalled && chrome.runtime.onInstalled.addListener) {
-    chrome.runtime.onInstalled.addListener(() => {
-      void applyManagedPolicy();
-    });
+    chrome.runtime.onInstalled.addListener(() => applyManagedPolicy());
   }
   if (chrome.runtime.onStartup && chrome.runtime.onStartup.addListener) {
-    chrome.runtime.onStartup.addListener(() => {
-      void applyManagedPolicy();
-    });
+    chrome.runtime.onStartup.addListener(() => applyManagedPolicy());
   }
 }
 
@@ -626,7 +648,7 @@ registerTabListener();
 registerRetryAlarm();
 registerManagedPolicyHooks();
 // Attempt managed setup when the worker module loads
-void applyManagedPolicy();
+managedPolicyReady = applyManagedPolicy().catch(() => ({ ran: false }));
 
 // Expose test helpers only when CommonJS is available
 if (typeof module !== "undefined" && module.exports) {
@@ -640,6 +662,8 @@ if (typeof module !== "undefined" && module.exports) {
     registerRetryAlarm,
     registerManagedPolicyHooks,
     applyManagedPolicy,
+    managedPolicyReady,
+    isHttpsEndpoint,
     enqueuePending,
     getPending,
     getArchive,
