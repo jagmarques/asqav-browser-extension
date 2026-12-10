@@ -3,7 +3,7 @@
   "name": "Asqav Browser Capture",
   "version": "0.1.0",
   "description": "Emit IETF-aligned compliance receipts for AI tool use observed in the browser.",
-  "permissions": ["tabs", "storage", "alarms", "notifications"],
+  "permissions": ["tabs", "storage", "alarms", "notifications", "identity"],
   "optional_host_permissions": [
     "https://chat.openai.com/*",
     "https://chatgpt.com/*",

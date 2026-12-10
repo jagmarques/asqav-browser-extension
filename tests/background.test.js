@@ -436,6 +436,37 @@ describe("retry queue", () => {
     const pending = await bg.getPending();
     expect(pending.length).toBe(1);
   });
+
+  test("enqueue during an in-flight drain is not lost", async () => {
+    await bg.setPending([
+      { endpoint: "https://api.asqav.com/a", body: { i: "first" }, enqueuedAt: "t" },
+    ]);
+    let releaseFetch;
+    let signalFetchStarted;
+    const fetchStarted = new Promise((resolve) => {
+      signalFetchStarted = resolve;
+    });
+    const fetchGate = new Promise((resolve) => {
+      releaseFetch = resolve;
+    });
+    const fetchMock = jest.fn(async () => {
+      signalFetchStarted();
+      await fetchGate;
+      return { ok: false, status: 503 };
+    });
+    const drainPromise = bg.drainPending({ fetchImpl: fetchMock });
+    await fetchStarted;
+    const enqueuePromise = bg.enqueuePending({
+      endpoint: "https://api.asqav.com/b",
+      body: { i: "second" },
+      enqueuedAt: "t",
+    });
+    releaseFetch();
+    await drainPromise;
+    await enqueuePromise;
+    const pending = await bg.getPending();
+    expect(pending.map((entry) => entry.body.i)).toEqual(["first", "second"]);
+  });
 });
 
 // Notification throttling
@@ -541,7 +572,7 @@ describe("applyManagedPolicy", () => {
     expect(result.ran).toBe(false);
   });
 
-  test("requests host permissions and seeds credentials when mdmAutoEnable is true", async () => {
+  test("seeds credentials without requesting permissions from the service worker when mdmAutoEnable is true", async () => {
     global.chrome.storage.managed._store = {
       mdmAutoEnable: true,
       mdmApiKey: "mdm-key-123",
@@ -550,7 +581,7 @@ describe("applyManagedPolicy", () => {
     };
     const result = await bg.applyManagedPolicy();
     expect(result.ran).toBe(true);
-    expect(result.granted).toBe(true);
+    expect(result.granted).toBe(false);
     expect(result.endpointOverridden).toBe(true);
     expect(result.hostsRequested).toBe(2);
     // Credentials seeded into session storage
@@ -561,12 +592,41 @@ describe("applyManagedPolicy", () => {
     );
     // detectionEnabled flag toggled
     expect(global.chrome.storage.local._store.detectionEnabled).toBe(true);
-    // The fixture records a request for the managed hosts
-    expect(permissionsRequests.length).toBe(1);
-    expect(permissionsRequests[0].origins).toEqual([
-      "https://chat.openai.com/*",
-      "https://claude.ai/*",
-    ]);
+    expect(permissionsRequests.length).toBe(0);
+  });
+
+  test("rejects a non-https mdmApiEndpoint", async () => {
+    global.chrome.storage.managed._store = {
+      mdmAutoEnable: true,
+      mdmApiKey: "mdm-key-123",
+      mdmApiEndpoint: "http://signer.private.example.com/api/v1/agents",
+    };
+    const result = await bg.applyManagedPolicy();
+    expect(result.ran).toBe(true);
+    expect(result.endpointOverridden).toBe(false);
+    expect(
+      global.chrome.storage.local._store.apiEndpoint,
+    ).toBeUndefined();
+    expect(global.chrome.storage.session._store.apiKey).toBe("mdm-key-123");
+  });
+
+  test("startup policy promise is awaited by config reads", async () => {
+    expect(bg.managedPolicyReady).toBeInstanceOf(Promise);
+    await expect(bg.managedPolicyReady).resolves.toBeDefined();
+  });
+
+  test("onInstalled listener returns the managed policy promise", async () => {
+    global.chrome.storage.managed._store = {
+      mdmAutoEnable: true,
+      mdmApiKey: "listener-key",
+    };
+    const listener = onInstalledListeners[onInstalledListeners.length - 1];
+    const pending = listener();
+    expect(pending).toBeInstanceOf(Promise);
+    const result = await pending;
+    expect(result.ran).toBe(true);
+    expect(global.chrome.storage.session._store.apiKey).toBe("listener-key");
+    expect(permissionsRequests.length).toBe(0);
   });
 
   test("falls back to AI_DOMAIN_SEED when mdmManagedHosts is absent", async () => {
@@ -577,13 +637,30 @@ describe("applyManagedPolicy", () => {
     const result = await bg.applyManagedPolicy();
     expect(result.ran).toBe(true);
     expect(result.hostsRequested).toBe(bg.AI_DOMAIN_SEED.length);
-    expect(permissionsRequests[0].origins.length).toBe(
-      bg.AI_DOMAIN_SEED.length,
-    );
+    expect(permissionsRequests.length).toBe(0);
   });
 
   test("runtime onInstalled and onStartup listeners are registered on cold start", () => {
     expect(onInstalledListeners.length).toBeGreaterThan(0);
     expect(onStartupListeners.length).toBeGreaterThan(0);
+  });
+});
+
+// Endpoint validation and manifest permissions
+
+describe("isHttpsEndpoint", () => {
+  test("accepts absolute https URLs only", () => {
+    expect(bg.isHttpsEndpoint("https://signer.example.com/agents")).toBe(true);
+    expect(bg.isHttpsEndpoint("http://signer.example.com/agents")).toBe(false);
+    expect(bg.isHttpsEndpoint("signer.example.com/agents")).toBe(false);
+    expect(bg.isHttpsEndpoint("")).toBe(false);
+    expect(bg.isHttpsEndpoint(undefined)).toBe(false);
+  });
+});
+
+describe("manifest permissions", () => {
+  test("declares the identity permission used by getProfileEmail", () => {
+    const manifest = require("../manifest.json");
+    expect(manifest.permissions).toContain("identity");
   });
 });
