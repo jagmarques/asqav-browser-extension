@@ -32,6 +32,28 @@ const MDM_KEYS = [
 
 let runtimeEndpointBase = ASQAV_ENDPOINT_BASE;
 
+// Resolve endpoint base; https only, plus http on loopback
+function resolveEndpointBase(raw) {
+  if (!raw || typeof raw !== "string") return null;
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch (_err) {
+    return null;
+  }
+  const loopback =
+    parsed.hostname === "localhost" ||
+    parsed.hostname === "127.0.0.1" ||
+    parsed.hostname === "[::1]";
+  if (
+    parsed.protocol === "https:" ||
+    (parsed.protocol === "http:" && loopback)
+  ) {
+    return raw.replace(/\/+$/, "");
+  }
+  return null;
+}
+
 // Keep the host seed available during service-worker cold starts
 
 const AI_DOMAIN_SEED = [
@@ -150,7 +172,10 @@ async function loadConfig() {
   if (!globalThis.chrome || !chrome.storage || !chrome.storage.local) {
     return null;
   }
-  const { agentId } = await chrome.storage.local.get(["agentId"]);
+  const { agentId, apiEndpoint } = await chrome.storage.local.get([
+    "agentId",
+    "apiEndpoint",
+  ]);
   let apiKey;
   if (chrome.storage.session && chrome.storage.session.get) {
     const sessionPart = await chrome.storage.session.get(["apiKey"]);
@@ -162,6 +187,8 @@ async function loadConfig() {
     const localPart = await chrome.storage.local.get(["apiKey"]);
     apiKey = localPart.apiKey;
   }
+  runtimeEndpointBase =
+    resolveEndpointBase(apiEndpoint) || ASQAV_ENDPOINT_BASE;
   if (!apiKey || !agentId) return null;
   return { apiKey, agentId };
 }
@@ -190,8 +217,69 @@ async function getProfileEmail() {
   return "";
 }
 
+// Serialize pending-queue read-modify-write operations
+let queueChain = Promise.resolve();
+function withQueueLock(fn) {
+  const result = queueChain.then(fn, fn);
+  queueChain = result.then(
+    () => undefined,
+    () => undefined,
+  );
+  return result;
+}
+
+async function notifyOverflow(state, deps) {
+  const {
+    archiveTriggered,
+    archiveOverflowTriggered,
+    droppedCount,
+    archive,
+    archiveOverflow,
+  } = state;
+  if (archiveTriggered) {
+    try {
+      // eslint-disable-next-line no-console
+      console.error(
+        JSON.stringify({
+          event: "asqav.receipt.queue_overflow",
+          dropped_total: droppedCount,
+          archive_size: archive.length,
+          archive_overflow_total: archiveOverflow,
+        }),
+      );
+    } catch (_err) {
+      // best-effort
+    }
+    await maybeNotify(
+      "queue_overflow",
+      "Asqav retry queue overflowed. " +
+        droppedCount +
+        " receipt(s) moved to archive. Check the options page.",
+      deps,
+    );
+  }
+  if (archiveOverflowTriggered) {
+    try {
+      // eslint-disable-next-line no-console
+      console.error(
+        JSON.stringify({
+          event: "asqav.receipt.archive_overflow",
+          archive_overflow_total: archiveOverflow,
+        }),
+      );
+    } catch (_err) {
+      // best-effort
+    }
+    await maybeNotify(
+      "archive_overflow",
+      "Asqav receipt archive full. Evidence is being lost. Contact your Asqav admin.",
+      deps,
+    );
+  }
+}
+
 // Append a failed receipt and account for queue and archive overflow
-async function enqueuePending(entry, deps = {}) {
+async function enqueuePendingLocked(entry, deps = {}) {
   if (!globalThis.chrome || !chrome.storage || !chrome.storage.local) return;
   const fields = await chrome.storage.local.get([
     PENDING_QUEUE_KEY,
@@ -235,48 +323,16 @@ async function enqueuePending(entry, deps = {}) {
     [METRICS_DROPPED_KEY]: droppedCount,
     [METRICS_ARCHIVE_OVERFLOW_KEY]: archiveOverflow,
   });
-
-  if (archiveTriggered) {
-    // Structured event for SOC log scrapers tailing the service-worker console
-    try {
-      // eslint-disable-next-line no-console
-      console.error(
-        JSON.stringify({
-          event: "asqav.receipt.queue_overflow",
-          dropped_total: droppedCount,
-          archive_size: archive.length,
-          archive_overflow_total: archiveOverflow,
-        }),
-      );
-    } catch (_err) {
-      // best-effort
-    }
-    await maybeNotify(
-      "queue_overflow",
-      "Asqav retry queue overflowed. " +
-        droppedCount +
-        " receipt(s) moved to archive. Check the options page.",
-      deps,
-    );
-  }
-  if (archiveOverflowTriggered) {
-    try {
-      // eslint-disable-next-line no-console
-      console.error(
-        JSON.stringify({
-          event: "asqav.receipt.archive_overflow",
-          archive_overflow_total: archiveOverflow,
-        }),
-      );
-    } catch (_err) {
-      // best-effort
-    }
-    await maybeNotify(
-      "archive_overflow",
-      "Asqav receipt archive full. Evidence is being lost. Contact your Asqav admin.",
-      deps,
-    );
-  }
+  await notifyOverflow(
+    {
+      archiveTriggered,
+      archiveOverflowTriggered,
+      droppedCount,
+      archive,
+      archiveOverflow,
+    },
+    deps,
+  );
 }
 
 // Replace the stored pending queue
@@ -377,6 +433,10 @@ async function postReceipt(req, deps = {}) {
   return { ok: Boolean(res.ok), status: res.status };
 }
 
+async function enqueuePending(entry, deps = {}) {
+  return withQueueLock(() => enqueuePendingLocked(entry, deps));
+}
+
 // Sign an AI navigation receipt; queue and notify on failure
 async function emitReceipt(navEvent, deps = {}) {
   if (!isAiDomain(navEvent.url)) {
@@ -440,7 +500,7 @@ async function emitReceipt(navEvent, deps = {}) {
 }
 
 // Retry the pending snapshot and retain entries that still fail
-async function drainPending(deps = {}) {
+async function drainPendingLocked(deps = {}) {
   const pending = await getPending();
   if (pending.length === 0) {
     return { attempted: 0, succeeded: 0, remaining: 0 };
@@ -492,7 +552,11 @@ async function drainPending(deps = {}) {
   };
 }
 
-// Apply managed key and endpoint settings, then request host permissions
+async function drainPending(deps = {}) {
+  return withQueueLock(() => drainPendingLocked(deps));
+}
+
+// Apply managed key and endpoint settings
 async function applyManagedPolicy(deps = {}) {
   if (
     !globalThis.chrome ||
@@ -521,11 +585,12 @@ async function applyManagedPolicy(deps = {}) {
       // best-effort
     }
   }
-  if (policy.mdmApiEndpoint && typeof policy.mdmApiEndpoint === "string") {
-    runtimeEndpointBase = policy.mdmApiEndpoint;
+  const resolvedEndpoint = resolveEndpointBase(policy.mdmApiEndpoint);
+  if (resolvedEndpoint) {
+    runtimeEndpointBase = resolvedEndpoint;
     try {
       await chrome.storage.local.set({
-        apiEndpoint: policy.mdmApiEndpoint,
+        apiEndpoint: resolvedEndpoint,
       });
     } catch (_err) {
       // best-effort
@@ -537,35 +602,12 @@ async function applyManagedPolicy(deps = {}) {
     // best-effort
   }
 
-  // Request host access; managed settings do not establish a grant
-
-  const hosts = Array.isArray(policy.mdmManagedHosts)
-    ? policy.mdmManagedHosts
-    : AI_DOMAIN_SEED.map((h) => "https://" + h + "/*");
-  let granted = false;
-  let hostsRequested = hosts.length;
-  if (chrome.permissions && chrome.permissions.request) {
-    try {
-      const requestImpl =
-        deps.permissionsRequestImpl ||
-        ((perms) =>
-          new Promise((resolve) => {
-            try {
-              chrome.permissions.request(perms, (ok) => resolve(Boolean(ok)));
-            } catch (_err) {
-              resolve(false);
-            }
-          }));
-      granted = await requestImpl({ origins: hosts });
-    } catch (_err) {
-      granted = false;
-    }
-  }
+  // No permissions.request from the worker: it needs a user gesture
   return {
     ran: true,
-    granted,
-    hostsRequested,
-    endpointOverridden: Boolean(policy.mdmApiEndpoint),
+    granted: false,
+    hostsRequested: 0,
+    endpointOverridden: Boolean(resolvedEndpoint),
   };
 }
 
@@ -650,6 +692,7 @@ if (typeof module !== "undefined" && module.exports) {
     classifyError,
     postReceipt,
     loadConfig,
+    resolveEndpointBase,
     AI_DOMAIN_SEED,
     AI_DOMAIN_PATH_SCOPED,
     ASQAV_ENDPOINT_BASE,

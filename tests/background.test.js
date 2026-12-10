@@ -257,6 +257,20 @@ describe("retry queue", () => {
     expect(alarmListeners.length).toBeGreaterThan(0);
   });
 
+  test("concurrent enqueues are serialized without lost updates", async () => {
+    const entries = Array.from({ length: 10 }, (_, i) => ({
+      endpoint: "https://api.example.com/sign",
+      body: { i },
+      enqueuedAt: "t",
+    }));
+    await Promise.all(entries.map((e) => bg.enqueuePending(e)));
+    const pending = await bg.getPending();
+    expect(pending.length).toBe(10);
+    expect(pending.map((p) => p.body.i).sort((a, b) => a - b)).toEqual([
+      0, 1, 2, 3, 4, 5, 6, 7, 8, 9,
+    ]);
+  });
+
   test("non-2xx response queues the receipt", async () => {
     const fetchMock = jest
       .fn()
@@ -541,7 +555,7 @@ describe("applyManagedPolicy", () => {
     expect(result.ran).toBe(false);
   });
 
-  test("requests host permissions and seeds credentials when mdmAutoEnable is true", async () => {
+  test("seeds credentials when mdmAutoEnable is true without requesting permissions from the worker", async () => {
     global.chrome.storage.managed._store = {
       mdmAutoEnable: true,
       mdmApiKey: "mdm-key-123",
@@ -550,9 +564,9 @@ describe("applyManagedPolicy", () => {
     };
     const result = await bg.applyManagedPolicy();
     expect(result.ran).toBe(true);
-    expect(result.granted).toBe(true);
+    expect(result.granted).toBe(false);
     expect(result.endpointOverridden).toBe(true);
-    expect(result.hostsRequested).toBe(2);
+    expect(result.hostsRequested).toBe(0);
     // Credentials seeded into session storage
     expect(global.chrome.storage.session._store.apiKey).toBe("mdm-key-123");
     // Persist the managed endpoint
@@ -561,25 +575,43 @@ describe("applyManagedPolicy", () => {
     );
     // detectionEnabled flag toggled
     expect(global.chrome.storage.local._store.detectionEnabled).toBe(true);
-    // The fixture records a request for the managed hosts
-    expect(permissionsRequests.length).toBe(1);
-    expect(permissionsRequests[0].origins).toEqual([
-      "https://chat.openai.com/*",
-      "https://claude.ai/*",
-    ]);
+    // No permissions.request from the service worker
+    expect(permissionsRequests.length).toBe(0);
   });
 
-  test("falls back to AI_DOMAIN_SEED when mdmManagedHosts is absent", async () => {
+  test("does not request permissions when mdmManagedHosts is absent", async () => {
     global.chrome.storage.managed._store = {
       mdmAutoEnable: true,
       mdmApiKey: "k",
     };
     const result = await bg.applyManagedPolicy();
     expect(result.ran).toBe(true);
-    expect(result.hostsRequested).toBe(bg.AI_DOMAIN_SEED.length);
-    expect(permissionsRequests[0].origins.length).toBe(
-      bg.AI_DOMAIN_SEED.length,
+    expect(result.hostsRequested).toBe(0);
+    expect(permissionsRequests.length).toBe(0);
+  });
+
+  test("rejects a non-loopback http managed endpoint", async () => {
+    global.chrome.storage.managed._store = {
+      mdmAutoEnable: true,
+      mdmApiKey: "k",
+      mdmApiEndpoint: "http://signer.example.com/api/v1/agents",
+    };
+    const result = await bg.applyManagedPolicy();
+    expect(result.ran).toBe(true);
+    expect(result.endpointOverridden).toBe(false);
+    expect(global.chrome.storage.local._store.apiEndpoint).toBeUndefined();
+  });
+
+  test("resolveEndpointBase requires https off loopback", () => {
+    expect(bg.resolveEndpointBase("https://signer.example.com/api/v1/agents")).toBe(
+      "https://signer.example.com/api/v1/agents",
     );
+    expect(bg.resolveEndpointBase("http://127.0.0.1:8765/api/v1/agents")).toBe(
+      "http://127.0.0.1:8765/api/v1/agents",
+    );
+    expect(bg.resolveEndpointBase("http://signer.example.com/api/v1/agents")).toBeNull();
+    expect(bg.resolveEndpointBase("not a url")).toBeNull();
+    expect(bg.resolveEndpointBase("")).toBeNull();
   });
 
   test("runtime onInstalled and onStartup listeners are registered on cold start", () => {
