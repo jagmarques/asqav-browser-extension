@@ -399,6 +399,17 @@ describe("retry queue", () => {
     expect(await bg.getPending()).toEqual([]);
   });
 
+  test("drainPending drops queued entries with a non-https endpoint", async () => {
+    await bg.setPending([
+      { endpoint: "http://signer.example.com/agents", apiKey: "k", body: {} },
+    ]);
+    const fetchMock = jest.fn(async () => ({ ok: true, status: 200, json: async () => ({}) }));
+    const result = await bg.drainPending({ fetchImpl: fetchMock });
+    expect(result.succeeded).toBe(0);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(await bg.getPending()).toEqual([]);
+  });
+
   test("drainPending keeps failures and clears successes", async () => {
     await bg.setPending([
       { endpoint: "https://api.asqav.com/x", apiKey: "k", body: { i: 1 } },
@@ -577,13 +588,12 @@ describe("applyManagedPolicy", () => {
       mdmAutoEnable: true,
       mdmApiKey: "mdm-key-123",
       mdmApiEndpoint: "https://signer.private.example.com/api/v1/agents",
-      mdmManagedHosts: ["https://chat.openai.com/*", "https://claude.ai/*"],
     };
     const result = await bg.applyManagedPolicy();
     expect(result.ran).toBe(true);
     expect(result.granted).toBe(false);
     expect(result.endpointOverridden).toBe(true);
-    expect(result.hostsRequested).toBe(2);
+    expect(result.hostsRequested).toBe(0);
     // Credentials seeded into session storage
     expect(global.chrome.storage.session._store.apiKey).toBe("mdm-key-123");
     // Persist the managed endpoint
@@ -629,14 +639,14 @@ describe("applyManagedPolicy", () => {
     expect(permissionsRequests.length).toBe(0);
   });
 
-  test("falls back to AI_DOMAIN_SEED when mdmManagedHosts is absent", async () => {
+  test("requests no hosts when managed hosts config is absent", async () => {
     global.chrome.storage.managed._store = {
       mdmAutoEnable: true,
       mdmApiKey: "k",
     };
     const result = await bg.applyManagedPolicy();
     expect(result.ran).toBe(true);
-    expect(result.hostsRequested).toBe(bg.AI_DOMAIN_SEED.length);
+    expect(result.hostsRequested).toBe(0);
     expect(permissionsRequests.length).toBe(0);
   });
 
@@ -662,5 +672,6 @@ describe("manifest permissions", () => {
   test("declares the identity permission used by getProfileEmail", () => {
     const manifest = require("../manifest.json");
     expect(manifest.permissions).toContain("identity");
+    expect(manifest.permissions).toContain("identity.email");
   });
 });

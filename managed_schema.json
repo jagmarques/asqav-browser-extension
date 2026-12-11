@@ -18,12 +18,6 @@
       "title": "Asqav signer base URL",
       "description": "Optional override of the default signer base URL (https://api.asqav.com/api/v1/agents). Use for private Asqav instances.",
       "type": "string"
-    },
-    "mdmManagedHosts": {
-      "title": "Managed host patterns",
-      "description": "Optional list of host patterns to request at startup. Defaults to the bundled AI host seed list when absent.",
-      "type": "array",
-      "items": { "type": "string" }
     }
   }
 }
