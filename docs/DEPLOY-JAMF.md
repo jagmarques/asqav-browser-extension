@@ -82,7 +82,6 @@ start (handled by the `chrome.runtime.onInstalled` and
 | `mdmAutoEnable`    | boolean | Master switch. When true, the next three keys are applied.                                                   |
 | `mdmApiKey`        | string  | Written to `chrome.storage.session.apiKey` so receipts can be signed without the user visiting Options.      |
 | `mdmApiEndpoint`   | string  | Override of the default signer base URL `https://api.asqav.com/api/v1/agents`. Use for private Asqav cloud.  |
-| `mdmManagedHosts`  | array   | List of host patterns to auto-grant. Defaults to the bundled 28-domain AI seed list when absent.             |
 
 Chrome auto-grants permission requests that originate from MDM-pushed policy
 without prompting the user. The result: a freshly enrolled Mac begins
@@ -110,7 +109,6 @@ emitting receipts on the first AI tool navigation, with no helpdesk ticket.
     <string>&lt;your-api-key&gt;</string>
     <key>mdmApiEndpoint</key>
     <string>https://api.asqav.com/api/v1/agents</string>
-    <key>mdmManagedHosts</key>
     <array>
       <string>https://chat.openai.com/*</string>
       <string>https://chatgpt.com/*</string>

@@ -106,7 +106,6 @@ start (handled by the `chrome.runtime.onInstalled` and
 | `mdmAutoEnable`    | boolean | Master switch. When true, the next three keys are applied.                                                   |
 | `mdmApiKey`        | string  | Written to `chrome.storage.session.apiKey` so receipts can be signed without the user visiting Options.      |
 | `mdmApiEndpoint`   | string  | Override of the default signer base URL `https://api.asqav.com/api/v1/agents`. Use for private Asqav cloud.  |
-| `mdmManagedHosts`  | array   | List of host patterns to auto-grant. Defaults to the bundled 28-domain AI seed list when absent.             |
 
 Chrome auto-grants permission requests that originate from MDM-pushed policy
 without prompting the user. The result: a freshly enrolled device begins
@@ -130,11 +129,6 @@ There are two delivery channels for the managed policy on Windows.
   "mdmAutoEnable": { "Value": true },
   "mdmApiKey": { "Value": "<your-api-key>" },
   "mdmApiEndpoint": { "Value": "https://api.asqav.com/api/v1/agents" },
-  "mdmManagedHosts": {
-    "Value": [
-      "https://chat.openai.com/*",
-      "https://chatgpt.com/*",
-      "https://claude.ai/*",
       "https://gemini.google.com/*",
       "https://copilot.microsoft.com/*"
     ]
@@ -174,5 +168,5 @@ To disable auto-detection without uninstalling the extension, set
 `mdmAutoEnable` to false in the managed-storage policy and let Chrome sync
 the change. The extension stops requesting permissions on startup. Existing
 grants persist until the operator clicks "Disable Detection" on the options
-page or until you also remove the `mdmManagedHosts` entries via the Chrome
+page via the Chrome
 `ExtensionSettings` policy.

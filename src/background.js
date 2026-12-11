@@ -25,33 +25,36 @@ const MDM_KEYS = [
   "mdmAutoEnable",
   "mdmApiKey",
   "mdmApiEndpoint",
-  "mdmManagedHosts",
 ];
 
 // Managed endpoint base for new receipt requests
 
 let runtimeEndpointBase = ASQAV_ENDPOINT_BASE;
 
-// Resolve endpoint base; https only, plus http on loopback
-function resolveEndpointBase(raw) {
-  if (!raw || typeof raw !== "string") return null;
-  let parsed;
+// Startup managed-policy run; config reads await it before using settings
+
+let managedPolicyReady = Promise.resolve({ ran: false });
+
+// Return true only for absolute https endpoint URLs
+function isHttpsEndpoint(value) {
+  if (typeof value !== "string") return false;
   try {
-    parsed = new URL(raw);
+    return new URL(value).protocol === "https:";
   } catch (_err) {
-    return null;
+    return false;
   }
-  const loopback =
-    parsed.hostname === "localhost" ||
-    parsed.hostname === "127.0.0.1" ||
-    parsed.hostname === "[::1]";
-  if (
-    parsed.protocol === "https:" ||
-    (parsed.protocol === "http:" && loopback)
-  ) {
-    return raw.replace(/\/+$/, "");
-  }
-  return null;
+}
+
+// Serialize queue read-modify-write operations on one promise chain
+
+let queueChain = Promise.resolve();
+function withQueueLock(fn) {
+  const run = queueChain.then(fn, fn);
+  queueChain = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
 }
 
 // Keep the host seed available during service-worker cold starts
@@ -169,6 +172,7 @@ async function buildReceiptBody(ctx) {
 
 // Read the key and agent ID; return null when either is absent
 async function loadConfig() {
+  await managedPolicyReady;
   if (!globalThis.chrome || !chrome.storage || !chrome.storage.local) {
     return null;
   }
@@ -176,6 +180,11 @@ async function loadConfig() {
     "agentId",
     "apiEndpoint",
   ]);
+  if (isHttpsEndpoint(apiEndpoint)) {
+    runtimeEndpointBase = apiEndpoint;
+  } else if (apiEndpoint) {
+    runtimeEndpointBase = ASQAV_ENDPOINT_BASE;
+  }
   let apiKey;
   if (chrome.storage.session && chrome.storage.session.get) {
     const sessionPart = await chrome.storage.session.get(["apiKey"]);
@@ -187,8 +196,6 @@ async function loadConfig() {
     const localPart = await chrome.storage.local.get(["apiKey"]);
     apiKey = localPart.apiKey;
   }
-  runtimeEndpointBase =
-    resolveEndpointBase(apiEndpoint) || ASQAV_ENDPOINT_BASE;
   if (!apiKey || !agentId) return null;
   return { apiKey, agentId };
 }
@@ -217,65 +224,9 @@ async function getProfileEmail() {
   return "";
 }
 
-// Serialize pending-queue read-modify-write operations
-let queueChain = Promise.resolve();
-function withQueueLock(fn) {
-  const result = queueChain.then(fn, fn);
-  queueChain = result.then(
-    () => undefined,
-    () => undefined,
-  );
-  return result;
-}
-
-async function notifyOverflow(state, deps) {
-  const {
-    archiveTriggered,
-    archiveOverflowTriggered,
-    droppedCount,
-    archive,
-    archiveOverflow,
-  } = state;
-  if (archiveTriggered) {
-    try {
-      // eslint-disable-next-line no-console
-      console.error(
-        JSON.stringify({
-          event: "asqav.receipt.queue_overflow",
-          dropped_total: droppedCount,
-          archive_size: archive.length,
-          archive_overflow_total: archiveOverflow,
-        }),
-      );
-    } catch (_err) {
-      // best-effort
-    }
-    await maybeNotify(
-      "queue_overflow",
-      "Asqav retry queue overflowed. " +
-        droppedCount +
-        " receipt(s) moved to archive. Check the options page.",
-      deps,
-    );
-  }
-  if (archiveOverflowTriggered) {
-    try {
-      // eslint-disable-next-line no-console
-      console.error(
-        JSON.stringify({
-          event: "asqav.receipt.archive_overflow",
-          archive_overflow_total: archiveOverflow,
-        }),
-      );
-    } catch (_err) {
-      // best-effort
-    }
-    await maybeNotify(
-      "archive_overflow",
-      "Asqav receipt archive full. Evidence is being lost. Contact your Asqav admin.",
-      deps,
-    );
-  }
+// Append a failed receipt under the queue lock
+async function enqueuePending(entry, deps = {}) {
+  return withQueueLock(() => enqueuePendingLocked(entry, deps));
 }
 
 // Append a failed receipt and account for queue and archive overflow
@@ -323,16 +274,48 @@ async function enqueuePendingLocked(entry, deps = {}) {
     [METRICS_DROPPED_KEY]: droppedCount,
     [METRICS_ARCHIVE_OVERFLOW_KEY]: archiveOverflow,
   });
-  await notifyOverflow(
-    {
-      archiveTriggered,
-      archiveOverflowTriggered,
-      droppedCount,
-      archive,
-      archiveOverflow,
-    },
-    deps,
-  );
+
+  if (archiveTriggered) {
+    // Structured event for SOC log scrapers tailing the service-worker console
+    try {
+      // eslint-disable-next-line no-console
+      console.error(
+        JSON.stringify({
+          event: "asqav.receipt.queue_overflow",
+          dropped_total: droppedCount,
+          archive_size: archive.length,
+          archive_overflow_total: archiveOverflow,
+        }),
+      );
+    } catch (_err) {
+      // best-effort
+    }
+    await maybeNotify(
+      "queue_overflow",
+      "Asqav retry queue overflowed. " +
+        droppedCount +
+        " receipt(s) moved to archive. Check the options page.",
+      deps,
+    );
+  }
+  if (archiveOverflowTriggered) {
+    try {
+      // eslint-disable-next-line no-console
+      console.error(
+        JSON.stringify({
+          event: "asqav.receipt.archive_overflow",
+          archive_overflow_total: archiveOverflow,
+        }),
+      );
+    } catch (_err) {
+      // best-effort
+    }
+    await maybeNotify(
+      "archive_overflow",
+      "Asqav receipt archive full. Evidence is being lost. Contact your Asqav admin.",
+      deps,
+    );
+  }
 }
 
 // Replace the stored pending queue
@@ -433,10 +416,6 @@ async function postReceipt(req, deps = {}) {
   return { ok: Boolean(res.ok), status: res.status };
 }
 
-async function enqueuePending(entry, deps = {}) {
-  return withQueueLock(() => enqueuePendingLocked(entry, deps));
-}
-
 // Sign an AI navigation receipt; queue and notify on failure
 async function emitReceipt(navEvent, deps = {}) {
   if (!isAiDomain(navEvent.url)) {
@@ -499,6 +478,11 @@ async function emitReceipt(navEvent, deps = {}) {
   }
 }
 
+// Retry the pending queue under the queue lock
+async function drainPending(deps = {}) {
+  return withQueueLock(() => drainPendingLocked(deps));
+}
+
 // Retry the pending snapshot and retain entries that still fail
 async function drainPendingLocked(deps = {}) {
   const pending = await getPending();
@@ -524,6 +508,9 @@ async function drainPendingLocked(deps = {}) {
   const stillPending = [];
   let succeeded = 0;
   for (const entry of pending) {
+    if (!isHttpsEndpoint(entry.endpoint)) {
+      continue;
+    }
     try {
       const res = await postReceipt({ ...entry, apiKey: config.apiKey }, deps);
       if (res.ok) {
@@ -552,10 +539,6 @@ async function drainPendingLocked(deps = {}) {
   };
 }
 
-async function drainPending(deps = {}) {
-  return withQueueLock(() => drainPendingLocked(deps));
-}
-
 // Apply managed key and endpoint settings
 async function applyManagedPolicy(deps = {}) {
   if (
@@ -576,7 +559,7 @@ async function applyManagedPolicy(deps = {}) {
     return { ran: false };
   }
 
-  // Store the managed key and endpoint before requesting permissions
+  // Store the managed key and endpoint
 
   if (chrome.storage.session && chrome.storage.session.set && policy.mdmApiKey) {
     try {
@@ -585,12 +568,23 @@ async function applyManagedPolicy(deps = {}) {
       // best-effort
     }
   }
-  const resolvedEndpoint = resolveEndpointBase(policy.mdmApiEndpoint);
-  if (resolvedEndpoint) {
-    runtimeEndpointBase = resolvedEndpoint;
+  let endpointOverridden = false;
+  if (policy.mdmApiEndpoint && !isHttpsEndpoint(policy.mdmApiEndpoint)) {
+    try {
+      // eslint-disable-next-line no-console
+      console.error(
+        JSON.stringify({ event: "asqav.policy.endpoint_rejected" }),
+      );
+    } catch (_err) {
+      // best-effort
+    }
+  }
+  if (isHttpsEndpoint(policy.mdmApiEndpoint)) {
+    runtimeEndpointBase = policy.mdmApiEndpoint;
+    endpointOverridden = true;
     try {
       await chrome.storage.local.set({
-        apiEndpoint: resolvedEndpoint,
+        apiEndpoint: policy.mdmApiEndpoint,
       });
     } catch (_err) {
       // best-effort
@@ -602,12 +596,11 @@ async function applyManagedPolicy(deps = {}) {
     // best-effort
   }
 
-  // No permissions.request from the worker: it needs a user gesture
   return {
     ran: true,
     granted: false,
     hostsRequested: 0,
-    endpointOverridden: Boolean(resolvedEndpoint),
+    endpointOverridden,
   };
 }
 
@@ -615,14 +608,10 @@ async function applyManagedPolicy(deps = {}) {
 function registerManagedPolicyHooks() {
   if (!globalThis.chrome || !chrome.runtime) return;
   if (chrome.runtime.onInstalled && chrome.runtime.onInstalled.addListener) {
-    chrome.runtime.onInstalled.addListener(() => {
-      void applyManagedPolicy();
-    });
+    chrome.runtime.onInstalled.addListener(() => applyManagedPolicy());
   }
   if (chrome.runtime.onStartup && chrome.runtime.onStartup.addListener) {
-    chrome.runtime.onStartup.addListener(() => {
-      void applyManagedPolicy();
-    });
+    chrome.runtime.onStartup.addListener(() => applyManagedPolicy());
   }
 }
 
@@ -668,7 +657,7 @@ registerTabListener();
 registerRetryAlarm();
 registerManagedPolicyHooks();
 // Attempt managed setup when the worker module loads
-void applyManagedPolicy();
+managedPolicyReady = applyManagedPolicy().catch(() => ({ ran: false }));
 
 // Expose test helpers only when CommonJS is available
 if (typeof module !== "undefined" && module.exports) {
@@ -682,6 +671,8 @@ if (typeof module !== "undefined" && module.exports) {
     registerRetryAlarm,
     registerManagedPolicyHooks,
     applyManagedPolicy,
+    managedPolicyReady,
+    isHttpsEndpoint,
     enqueuePending,
     getPending,
     getArchive,
@@ -692,7 +683,6 @@ if (typeof module !== "undefined" && module.exports) {
     classifyError,
     postReceipt,
     loadConfig,
-    resolveEndpointBase,
     AI_DOMAIN_SEED,
     AI_DOMAIN_PATH_SCOPED,
     ASQAV_ENDPOINT_BASE,
