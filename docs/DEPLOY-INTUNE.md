@@ -97,9 +97,9 @@ Push this through OMA-URI:
 3. Verify on a managed device: `chrome://extensions` shows the extension as
    "Installed by your administrator" and the toggle is disabled.
 
-## Step 6: Auto-enable detection on managed devices
+## Step 6: Apply managed settings on managed devices
 
-The v0.1.0 extension reads four keys from `chrome.storage.managed` on cold
+The v0.1.0 extension reads three keys from `chrome.storage.managed` on cold
 start (handled by the `chrome.runtime.onInstalled` and
 `chrome.runtime.onStartup` hooks):
 
@@ -131,11 +131,7 @@ There are two delivery channels for the managed policy on Windows.
 {
   "mdmAutoEnable": { "Value": true },
   "mdmApiKey": { "Value": "<your-api-key>" },
-  "mdmApiEndpoint": { "Value": "https://api.asqav.com/api/v1/agents" },
-      "https://gemini.google.com/*",
-      "https://copilot.microsoft.com/*"
-    ]
-  }
+  "mdmApiEndpoint": { "Value": "https://api.asqav.com/api/v1/agents" }
 }
 ```
 

@@ -73,9 +73,9 @@ ID with the real extension ID):
 3. Open `chrome://extensions`. The Asqav extension is listed and marked
    "Installed by your administrator".
 
-## Step 4: Auto-enable detection on managed devices
+## Step 4: Apply managed settings on managed devices
 
-The v0.1.0 extension reads four keys from `chrome.storage.managed` on cold
+The v0.1.0 extension reads three keys from `chrome.storage.managed` on cold
 start (handled by the `chrome.runtime.onInstalled` and
 `chrome.runtime.onStartup` hooks):
 
@@ -98,8 +98,7 @@ patterns through `runtime_allowed_hosts`.
 3. Preference Domain: `com.google.Chrome.extensions.AAAA...AAAA` (replace the
    32-character ID with your extension ID). Chrome maps this domain to
    `chrome.storage.managed` for that extension.
-4. Upload the following plist (replace `<your-api-key>` and adjust the host
-   list to taste):
+4. Upload the following plist (replace `<your-api-key>`):
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
@@ -112,13 +111,6 @@ patterns through `runtime_allowed_hosts`.
     <string>&lt;your-api-key&gt;</string>
     <key>mdmApiEndpoint</key>
     <string>https://api.asqav.com/api/v1/agents</string>
-    <array>
-      <string>https://chat.openai.com/*</string>
-      <string>https://chatgpt.com/*</string>
-      <string>https://claude.ai/*</string>
-      <string>https://gemini.google.com/*</string>
-      <string>https://copilot.microsoft.com/*</string>
-    </array>
   </dict>
 </plist>
 ```
