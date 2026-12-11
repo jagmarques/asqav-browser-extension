@@ -26,7 +26,9 @@ Step 4) requests access at runtime. Two consequences:
   all your data on N sites" warning.
 - Force-installing the extension alone does NOT enable detection. You must
   also push the `chrome.storage.managed` policy from Step 4 so the extension
-  auto-grants the AI host permissions on cold start without user prompts.
+  applies the managed key and endpoint. AI host permissions are granted
+  separately: the user enables detection on the options page, or the
+  `ExtensionSettings` policy grants them via `runtime_allowed_hosts`.
 
 ## Prerequisites
 
@@ -83,9 +85,10 @@ start (handled by the `chrome.runtime.onInstalled` and
 | `mdmApiKey`        | string  | Written to `chrome.storage.session.apiKey` so receipts can be signed without the user visiting Options.      |
 | `mdmApiEndpoint`   | string  | Override of the default signer base URL `https://api.asqav.com/api/v1/agents`. Use for private Asqav cloud.  |
 
-Chrome auto-grants permission requests that originate from MDM-pushed policy
-without prompting the user. The result: a freshly enrolled Mac begins
-emitting receipts on the first AI tool navigation, with no helpdesk ticket.
+The managed policy applies settings only; it requests no permissions. On a
+freshly enrolled device, receipts begin after a user enables detection on
+the options page, or after an `ExtensionSettings` policy grants the AI host
+patterns through `runtime_allowed_hosts`.
 
 ### Configuration profile
 
@@ -127,11 +130,11 @@ emitting receipts on the first AI tool navigation, with no helpdesk ticket.
 ## Step 5: Verify on a managed Mac
 
 1. Force a check-in: `sudo jamf policy`.
-2. Open `chrome://policy` and confirm the four `mdm*` keys appear under
+2. Open `chrome://policy` and confirm the three `mdm*` keys appear under
    "Extension policies" for your Asqav extension ID, with the right values.
 3. Open the Asqav options page (Extensions > Asqav Browser Capture >
    Details > Extension options). The "AI tool detection" section should show
-   "Detection enabled. Permissions granted." with no manual click required.
+   "Detection enabled. Permissions granted." after enabling detection there.
 4. Navigate to chat.openai.com. Within seconds you should see a receipt land
    in the Asqav dashboard for your agent ID.
 
