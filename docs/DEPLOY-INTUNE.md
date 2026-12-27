@@ -25,7 +25,9 @@ Step 6) requests access at runtime. Two consequences:
   all your data on N sites" warning.
 - Force-installing the extension alone does NOT enable detection. You must
   also push the `chrome.storage.managed` policy from Step 6 so the extension
-  auto-grants the AI host permissions on cold start without user prompts.
+  applies the managed key and endpoint. AI host permissions are granted
+  separately: the user enables detection on the options page, or the
+  `ExtensionSettings` policy grants them via `runtime_allowed_hosts`.
 
 ## Prerequisites
 
@@ -95,9 +97,9 @@ Push this through OMA-URI:
 3. Verify on a managed device: `chrome://extensions` shows the extension as
    "Installed by your administrator" and the toggle is disabled.
 
-## Step 6: Auto-enable detection on managed devices
+## Step 6: Apply managed settings on managed devices
 
-The v0.1.0 extension reads four keys from `chrome.storage.managed` on cold
+The v0.1.0 extension reads three keys from `chrome.storage.managed` on cold
 start (handled by the `chrome.runtime.onInstalled` and
 `chrome.runtime.onStartup` hooks):
 
@@ -106,11 +108,11 @@ start (handled by the `chrome.runtime.onInstalled` and
 | `mdmAutoEnable`    | boolean | Master switch. When true, the next three keys are applied.                                                   |
 | `mdmApiKey`        | string  | Written to `chrome.storage.session.apiKey` so receipts can be signed without the user visiting Options.      |
 | `mdmApiEndpoint`   | string  | Override of the default signer base URL `https://api.asqav.com/api/v1/agents`. Use for private Asqav cloud.  |
-| `mdmManagedHosts`  | array   | List of host patterns to auto-grant. Defaults to the bundled 28-domain AI seed list when absent.             |
 
-Chrome auto-grants permission requests that originate from MDM-pushed policy
-without prompting the user. The result: a freshly enrolled device begins
-emitting receipts on the first AI tool navigation, with no helpdesk ticket.
+The managed policy applies settings only; it requests no permissions. On a
+freshly enrolled device, receipts begin after a user enables detection on
+the options page, or after an `ExtensionSettings` policy grants the AI host
+patterns through `runtime_allowed_hosts`.
 
 There are two delivery channels for the managed policy on Windows.
 
@@ -129,16 +131,7 @@ There are two delivery channels for the managed policy on Windows.
 {
   "mdmAutoEnable": { "Value": true },
   "mdmApiKey": { "Value": "<your-api-key>" },
-  "mdmApiEndpoint": { "Value": "https://api.asqav.com/api/v1/agents" },
-  "mdmManagedHosts": {
-    "Value": [
-      "https://chat.openai.com/*",
-      "https://chatgpt.com/*",
-      "https://claude.ai/*",
-      "https://gemini.google.com/*",
-      "https://copilot.microsoft.com/*"
-    ]
-  }
+  "mdmApiEndpoint": { "Value": "https://api.asqav.com/api/v1/agents" }
 }
 ```
 
@@ -160,11 +153,12 @@ JSON during the next sync.
 ## Step 7: Verify on a managed Windows device
 
 1. Force a sync.
-2. Open `chrome://policy` and confirm the four `mdm*` keys appear under
+2. Open `chrome://policy` and confirm the three `mdm*` keys appear under
    "Extension policies" for your Asqav extension ID, with the right values.
 3. Open the Asqav options page (Extensions > Asqav Browser Capture >
-   Details > Extension options). The "AI tool detection" section should show
-   "Detection enabled. Permissions granted." with no manual click required.
+   Details > Extension options) and enable AI tool detection there. The
+   "AI tool detection" section should then show
+   "Detection enabled. Permissions granted."
 4. Navigate to chat.openai.com. Within seconds you should see a receipt land
    in the Asqav dashboard for your agent ID.
 
@@ -174,5 +168,5 @@ To disable auto-detection without uninstalling the extension, set
 `mdmAutoEnable` to false in the managed-storage policy and let Chrome sync
 the change. The extension stops requesting permissions on startup. Existing
 grants persist until the operator clicks "Disable Detection" on the options
-page or until you also remove the `mdmManagedHosts` entries via the Chrome
+page via the Chrome
 `ExtensionSettings` policy.

@@ -25,7 +25,6 @@ const MDM_KEYS = [
   "mdmAutoEnable",
   "mdmApiKey",
   "mdmApiEndpoint",
-  "mdmManagedHosts",
 ];
 
 // Managed endpoint base for new receipt requests
@@ -509,6 +508,9 @@ async function drainPendingLocked(deps = {}) {
   const stillPending = [];
   let succeeded = 0;
   for (const entry of pending) {
+    if (!isHttpsEndpoint(entry.endpoint)) {
+      continue;
+    }
     try {
       const res = await postReceipt({ ...entry, apiKey: config.apiKey }, deps);
       if (res.ok) {
@@ -567,6 +569,16 @@ async function applyManagedPolicy(deps = {}) {
     }
   }
   let endpointOverridden = false;
+  if (policy.mdmApiEndpoint && !isHttpsEndpoint(policy.mdmApiEndpoint)) {
+    try {
+      // eslint-disable-next-line no-console
+      console.error(
+        JSON.stringify({ event: "asqav.policy.endpoint_rejected" }),
+      );
+    } catch (_err) {
+      // best-effort
+    }
+  }
   if (isHttpsEndpoint(policy.mdmApiEndpoint)) {
     runtimeEndpointBase = policy.mdmApiEndpoint;
     endpointOverridden = true;
@@ -584,13 +596,10 @@ async function applyManagedPolicy(deps = {}) {
     // best-effort
   }
 
-  const hosts = Array.isArray(policy.mdmManagedHosts)
-    ? policy.mdmManagedHosts
-    : AI_DOMAIN_SEED.map((h) => "https://" + h + "/*");
   return {
     ran: true,
     granted: false,
-    hostsRequested: hosts.length,
+    hostsRequested: 0,
     endpointOverridden,
   };
 }
