@@ -19,5 +19,11 @@
     "@playwright/test": "^1.60.0",
     "esbuild": "^0.28.2",
     "jest": "^29.7.0"
+  },
+  "overrides": {
+    "brace-expansion": "1.1.22",
+    "browserslist": "4.30.0",
+    "cross-spawn": "7.1.2",
+    "js-yaml": "3.15.3"
   }
 }
