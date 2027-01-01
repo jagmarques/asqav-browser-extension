@@ -134,6 +134,12 @@ describe("isAiDomain", () => {
   test("does NOT match malformed URL", () => {
     expect(bg.isAiDomain("not a url")).toBe(false);
   });
+
+  test("does NOT match names inherited from Object.prototype", () => {
+    expect(bg.isAiDomain("https://constructor/copilot")).toBe(false);
+    expect(bg.isAiDomain("https://hasownproperty/copilot")).toBe(false);
+    expect(bg.isAiDomain("https://__proto__/copilot")).toBe(false);
+  });
 });
 
 // Receipt request shape

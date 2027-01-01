@@ -107,7 +107,8 @@ function isAiDomain(urlString) {
   if (AI_DOMAIN_SEED.includes(host)) {
     return true;
   }
-  if (host in AI_DOMAIN_PATH_SCOPED) {
+  // Own-property check: inherited names are not configured hosts
+  if (Object.hasOwn(AI_DOMAIN_PATH_SCOPED, host)) {
     return AI_DOMAIN_PATH_SCOPED[host].some((prefix) =>
       url.pathname.startsWith(prefix),
     );
